@@ -71,7 +71,12 @@ export {
 } from '@bsv/sdk/transaction'
 export { LivePolicy, SatoshisPerKilobyte } from '@bsv/sdk/transaction/fee-models'
 export { ARC, Teranode, WhatsOnChainBroadcaster, defaultBroadcaster } from '@bsv/sdk/transaction/broadcasters'
-export { BlockHeadersService, WhatsOnChain, defaultChainTracker } from '@bsv/sdk/transaction/chaintrackers'
+export {
+  BlockHeadersService,
+  WalletChainTracker,
+  WhatsOnChain,
+  defaultChainTracker
+} from '@bsv/sdk/transaction/chaintrackers'
 export { FetchHttpClient, NodejsHttpClient, binaryHttpClient, defaultHttpClient } from '@bsv/sdk/transaction/http'
 export { EncryptedMessage, SignedMessage } from '@bsv/sdk/messages'
 export { BSM, ECIES, HD, Mnemonic, fromUtxo } from '@bsv/sdk/compat'

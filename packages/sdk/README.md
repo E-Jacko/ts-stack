@@ -526,6 +526,12 @@ path then uses the synchronous backend.
   combination, and trimming use the same full-width arithmetic. Offsets outside
   that domain are rejected; no new wire format or application migration is needed.
 
+  `WalletChainTracker` checks roots against the headers a BRC-100 wallet returns
+  from `getHeaderForHeight` and reports its `getHeight`, so an application that
+  holds a wallet needs no separate header service. It trusts the wallet's header
+  chain as the wallet does and checks neither proof of work nor chain linkage. A
+  wallet error or a malformed answer throws instead of answering `false`.
+
 - **Serializable SPV Structures**: Structures and interfaces for full SPV verification.
 
 - **Secure Encryption and Signed Messages**: Enhanced mechanisms for encryption and digital signatures, replacing outdated methods.
