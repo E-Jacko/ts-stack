@@ -250,6 +250,28 @@ itself.
 `sendMessage()`, `listMessages()`, or `acknowledgeMessage()`, which use
 authenticated HTTP.
 
+### Socket authentication wait
+
+By default, each connection attempt on the live socket waits 5 seconds for
+BRC-103 authentication. When the wait runs out, `initializeConnection()`, `joinRoom()`
+and `listenForLiveMessages()` reject with `WebSocket authentication timed out!`,
+and `sendLiveMessage()` falls back to HTTP. A call made during an attempt waits
+for the rest of that attempt. The handshake includes the wallet's own signing,
+so a wallet that asks its user to approve each signature, or a slow host, can
+need longer. To wait longer, set `socketAuthenticationTimeoutMs`, an integer
+from 1 to 2147483647:
+
+```ts
+const messages = new MessageBoxClient({
+  walletClient: wallet,
+  socketAuthenticationTimeoutMs: 20_000
+})
+```
+
+A longer wait also takes longer to report a handshake that cannot complete
+(the handshake's own errors go to `socketOptions.onError`), and to notice a
+socket whose reconnection attempts have run out.
+
 ## Host selection and public-service access
 
 An explicitly configured host must use HTTPS except on loopback (`localhost`,

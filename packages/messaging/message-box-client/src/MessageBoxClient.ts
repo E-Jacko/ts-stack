@@ -111,6 +111,8 @@ const MAX_JOINS_IN_FLIGHT = 16
  * never answers every join still goes out, paced.
  */
 const JOIN_ANSWER_TIMEOUT_MS = 5_000
+/** The live socket's authentication wait when `socketAuthenticationTimeoutMs` is not set. */
+const DEFAULT_SOCKET_AUTHENTICATION_TIMEOUT_MS = 5_000
 
 /** The two pins for an origin disagree: a misconfiguration, not a connection failure. */
 class SocketIdentityPinConflictError extends Error {
@@ -1031,6 +1033,7 @@ export class MessageBoxClient {
   private readonly socketOptions: MessageBoxClientOptions['socketOptions']
   /** False only when the host set `managerOptions.reconnection` to false. */
   private readonly socketReconnects: boolean
+  private readonly socketAuthenticationTimeoutMs: number
   /** Sockets that reached `authenticationSuccess`, so a drop knows whether to rebuild. */
   private readonly authenticatedSockets = new WeakSet<LiveSocket>()
   private readonly expectedServerIdentityByOrigin: ReadonlyMap<string, PubKeyHex>
@@ -1043,6 +1046,7 @@ export class MessageBoxClient {
    * @param {boolean} [options.enableLogging=false] - Whether to enable detailed debug logging to the console.
    * @param {'local' | 'mainnet' | 'testnet' | 'teratestnet'} [options.networkPreset='mainnet'] - Overlay network preset used for routing and advertisement lookup.
    * @param {MessageBoxSocketOptions} [options.socketOptions] - Options forwarded to the underlying AuthSocketClient, e.g. `{ managerOptions: { transports: ['websocket'] } }`. With `managerOptions.reconnection: false` a drop disposes the socket and the next call rebuilds it and restores rooms and handlers, but nothing rebuilds on its own, so a pure subscriber never comes back. The client's own wallet and originator always win; deferred connection and Socket.IO message retries are unsupported.
+   * @param {number} [options.socketAuthenticationTimeoutMs=5000] - Milliseconds a connection attempt on the live socket waits for BRC-103 authentication. When it runs out, `initializeConnection()`, `joinRoom()` and `listenForLiveMessages()` reject with "WebSocket authentication timed out!", and `sendLiveMessage()` falls back to HTTP. An integer from 1 to 2147483647.
    *
    * @description
    * Constructs a new MessageBoxClient.
@@ -1068,7 +1072,8 @@ export class MessageBoxClient {
       networkPreset = 'mainnet',
       originator = undefined,
       socketOptions = undefined,
-      serverIdentityKeysByHost = undefined
+      serverIdentityKeysByHost = undefined,
+      socketAuthenticationTimeoutMs = DEFAULT_SOCKET_AUTHENTICATION_TIMEOUT_MS
     } = options
 
     if (networkPreset === 'teratestnet' && host == null) {
@@ -1098,8 +1103,18 @@ export class MessageBoxClient {
         '[MB CLIENT ERROR] socketOptions.managerOptions.retries must be zero or omitted: AuthSocket does not send Socket.IO acknowledgements.'
       )
     }
+    if (
+      !Number.isSafeInteger(socketAuthenticationTimeoutMs) ||
+      socketAuthenticationTimeoutMs <= 0 ||
+      socketAuthenticationTimeoutMs > 2_147_483_647
+    ) {
+      throw new RangeError(
+        'socketAuthenticationTimeoutMs must be an integer between 1 and 2147483647'
+      )
+    }
     this.socketOptions = socketOptions
     this.socketReconnects = forwardedManagerOptions?.reconnection !== false
+    this.socketAuthenticationTimeoutMs = socketAuthenticationTimeoutMs
     this.expectedServerIdentityByOrigin = normalizeServerIdentityPins(serverIdentityKeysByHost)
     this.walletClient = walletClient ?? new WalletClient('auto', originator)
     this.authFetch = new AuthFetch(this.walletClient, undefined, undefined, originator)
@@ -1361,7 +1376,7 @@ export class MessageBoxClient {
    * 1. Retrieves the user’s identity key if not already set
    * 2. Initializes a secure AuthSocketClient WebSocket connection
    * 3. Authenticates the connection using the identity key
-   * 4. Waits up to 5 seconds for authentication confirmation
+   * 4. Waits up to `socketAuthenticationTimeoutMs` (5 seconds by default) for authentication confirmation
    *
    * If authentication fails or times out, the connection is rejected.
    *
@@ -1678,7 +1693,7 @@ export class MessageBoxClient {
             ? undefined
             : new Error('[MB CLIENT ERROR] WebSocket authentication timed out!')
         )
-      }, 5000)
+      }, this.socketAuthenticationTimeoutMs)
       this.settleAuthWait = settle
     })
     this.connectionInitPromise = promise

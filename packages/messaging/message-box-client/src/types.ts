@@ -93,6 +93,21 @@ export interface MessageBoxClientOptions {
    * are unchanged.
    */
   socketOptions?: MessageBoxSocketOptions
+
+  /**
+   * Milliseconds a connection attempt on the live socket waits for BRC-103
+   * authentication. When it runs out, `initializeConnection()`, `joinRoom()` and
+   * `listenForLiveMessages()` reject with "WebSocket authentication timed out!",
+   * and `sendLiveMessage()` falls back to HTTP. A call made during an attempt
+   * waits for the rest of that attempt. The wait covers the whole handshake,
+   * including the wallet's own signing, so a wallet that asks its user to approve
+   * each signature, or a slow host, may need more than the default. A longer wait
+   * also takes longer to report a handshake that cannot complete, and to notice
+   * a socket whose reconnection attempts have run out. Must be an integer from 1
+   * to 2147483647. Only affects the socket path.
+   * @default 5000
+   */
+  socketAuthenticationTimeoutMs?: number
 }
 
 /**

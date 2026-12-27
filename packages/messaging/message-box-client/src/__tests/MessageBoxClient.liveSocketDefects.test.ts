@@ -1053,3 +1053,187 @@ describe('live-socket reconnection', () => {
     })
   })
 })
+
+describe('socket authentication wait', () => {
+  beforeEach(() => {
+    sockets.length = 0
+    ;(AuthSocketClient as jest.Mock).mockClear()
+  })
+
+  afterEach(async () => {
+    for (const client of clients.splice(0)) await client.disconnectWebSocket()
+    jest.useRealTimers()
+  })
+
+  const initialized = async (
+    socketAuthenticationTimeoutMs?: number
+  ): Promise<InstanceType<typeof MessageBoxClient>> => {
+    const client = new MessageBoxClient({
+      walletClient: new WalletClient(),
+      host: 'https://message-box-us-1.bsvb.tech',
+      socketAuthenticationTimeoutMs
+    })
+    clients.push(client)
+    await client.init()
+    return client
+  }
+
+  /** Starts a connection with fake timers and records when it settles. */
+  const connecting = (
+    client: InstanceType<typeof MessageBoxClient>
+  ): { attempt: Promise<void>; settled: () => boolean } => {
+    jest.useFakeTimers()
+    let done = false
+    const attempt = client.initializeConnection()
+    attempt.then(
+      () => {
+        done = true
+      },
+      () => {
+        done = true
+      }
+    )
+    return { attempt, settled: () => done }
+  }
+
+  it('times out after 5 seconds by default', async () => {
+    const { attempt, settled } = connecting(await initialized())
+    const timedOut = expect(attempt).rejects.toThrow('WebSocket authentication timed out!')
+
+    await jest.advanceTimersByTimeAsync(4_999)
+    expect(settled()).toBe(false)
+    await jest.advanceTimersByTimeAsync(1)
+    await timedOut
+  })
+
+  it('waits for an authentication that takes longer, up to socketAuthenticationTimeoutMs', async () => {
+    const { attempt, settled } = connecting(await initialized(12_000))
+
+    await jest.advanceTimersByTimeAsync(8_000)
+    expect(settled()).toBe(false)
+    fire('authenticationSuccess')
+    await expect(attempt).resolves.toBeUndefined()
+  })
+
+  it('times out at socketAuthenticationTimeoutMs', async () => {
+    const { attempt, settled } = connecting(await initialized(12_000))
+    const timedOut = expect(attempt).rejects.toThrow('WebSocket authentication timed out!')
+
+    await jest.advanceTimersByTimeAsync(11_999)
+    expect(settled()).toBe(false)
+    await jest.advanceTimersByTimeAsync(1)
+    await timedOut
+  })
+
+  it('applies socketAuthenticationTimeoutMs to the wait a dropped socket starts', async () => {
+    const client = await initialized(12_000)
+    const ready = client.initializeConnection()
+    authenticateSoon()
+    await ready
+    const socket = latest()
+    jest.useFakeTimers()
+
+    drop(socket)
+    let done = false
+    const waiting = client.initializeConnection()
+    waiting.then(
+      () => {
+        done = true
+      },
+      () => {
+        done = true
+      }
+    )
+    const timedOut = expect(waiting).rejects.toThrow('WebSocket authentication timed out!')
+    await jest.advanceTimersByTimeAsync(11_999)
+    expect(done).toBe(false)
+    await jest.advanceTimersByTimeAsync(1)
+    await timedOut
+  })
+
+  it('applies socketAuthenticationTimeoutMs to the wait a reconnected socket starts', async () => {
+    const client = await initialized(12_000)
+    const ready = client.initializeConnection()
+    authenticateSoon()
+    await ready
+    const socket = latest()
+    jest.useFakeTimers()
+
+    // The wait the drop started runs out while the socket is still down.
+    drop(socket)
+    await jest.advanceTimersByTimeAsync(12_000)
+    // Socket.IO reconnects; the connect starts a fresh wait. A call that arrives
+    // 4 s later joins it, so it runs out 12 s after the connect, not after the call.
+    socket.connected = true
+    fireOn(socket, 'connect')
+    await jest.advanceTimersByTimeAsync(4_000)
+    let done = false
+    const waiting = client.initializeConnection()
+    waiting.then(
+      () => {
+        done = true
+      },
+      () => {
+        done = true
+      }
+    )
+    const timedOut = expect(waiting).rejects.toThrow('WebSocket authentication timed out!')
+    await jest.advanceTimersByTimeAsync(7_999)
+    expect(done).toBe(false)
+    await jest.advanceTimersByTimeAsync(1)
+    await timedOut
+  })
+
+  it('leaves the join-answer wait at 5 seconds', async () => {
+    const client = await initialized(12_000)
+    const ready = client.initializeConnection()
+    authenticateSoon()
+    await ready
+    const socket = latest()
+    jest.useFakeTimers()
+
+    // 16 joins await an answer; the 17th goes out when one is answered or after 5 seconds.
+    for (let index = 0; index < 17; index++) await client.joinRoom(`box_${index}`)
+    expect(joinRoomEmits(socket)).toHaveLength(16)
+    jest.advanceTimersByTime(4_999)
+    expect(joinRoomEmits(socket)).toHaveLength(16)
+    jest.advanceTimersByTime(1)
+    expect(joinRoomEmits(socket)).toHaveLength(17)
+  })
+
+  it('still rejects at once when the server closes the socket before it authenticates', async () => {
+    const { attempt } = connecting(await initialized(60_000))
+    const disconnected = expect(attempt).rejects.toThrow('WebSocket disconnected')
+
+    await jest.advanceTimersByTimeAsync(0)
+    drop(latest(), 'io server disconnect')
+    await disconnected
+  })
+
+  it.each([1, 2_147_483_647])('accepts a socketAuthenticationTimeoutMs of %p', value => {
+    expect(
+      () =>
+        new MessageBoxClient({
+          walletClient: new WalletClient(),
+          host: 'https://message-box-us-1.bsvb.tech',
+          socketAuthenticationTimeoutMs: value
+        })
+    ).not.toThrow()
+  })
+
+  it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648, '5000', null])(
+    'refuses a socketAuthenticationTimeoutMs of %p',
+    value => {
+      const construct = (): InstanceType<typeof MessageBoxClient> =>
+        new MessageBoxClient({
+          walletClient: new WalletClient(),
+          host: 'https://message-box-us-1.bsvb.tech',
+          socketAuthenticationTimeoutMs: value as number
+        })
+      expect(construct).toThrow(RangeError)
+      expect(construct).toThrow(
+        'socketAuthenticationTimeoutMs must be an integer between 1 and 2147483647'
+      )
+    }
+  )
+})
