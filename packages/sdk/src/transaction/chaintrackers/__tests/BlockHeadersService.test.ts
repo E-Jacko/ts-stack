@@ -158,6 +158,111 @@ describe('BlockHeadersService', () => {
       expect(options.headers['Content-Type']).toBe('application/json')
       expect(options.headers['Accept']).toBe('application/json')
     })
+
+    describe('UNABLE_TO_VERIFY', () => {
+      /** One root's answer, shaped as the service sends it. */
+      function verifyAnswer(state: 'CONFIRMED' | 'INVALID' | 'UNABLE_TO_VERIFY'): {
+        ok: boolean
+        status: number
+        data: any
+      } {
+        return {
+          ok: true,
+          status: 200,
+          data: {
+            confirmationState: state,
+            confirmations: [
+              {
+                blockHash: state === 'CONFIRMED' ? 'b'.repeat(64) : '',
+                blockHeight,
+                merkleRoot,
+                confirmation: state
+              }
+            ]
+          }
+        }
+      }
+
+      it('resolves false by default, as before', async () => {
+        for (const config of [{}, { throwOnUnableToVerify: false }]) {
+          const httpClient = makeHttpClient(verifyAnswer('UNABLE_TO_VERIFY'))
+          const tracker = new BlockHeadersService(baseUrl, { apiKey, httpClient, ...config })
+          await expect(tracker.isValidRootForHeight(merkleRoot, blockHeight)).resolves.toBe(false)
+        }
+      })
+
+      it('rejects, naming the height, when throwOnUnableToVerify is set', async () => {
+        const httpClient = makeHttpClient(verifyAnswer('UNABLE_TO_VERIFY'))
+        const tracker = new BlockHeadersService(baseUrl, {
+          apiKey,
+          httpClient,
+          throwOnUnableToVerify: true
+        })
+        await expect(tracker.isValidRootForHeight(merkleRoot, blockHeight)).rejects.toThrow(
+          `Block Headers Service cannot verify merkleroot for height ${blockHeight} yet.`
+        )
+      })
+
+      it('keeps the INVALID and CONFIRMED verdicts when throwOnUnableToVerify is set', async () => {
+        const invalid = new BlockHeadersService(baseUrl, {
+          apiKey,
+          httpClient: makeHttpClient(verifyAnswer('INVALID')),
+          throwOnUnableToVerify: true
+        })
+        await expect(invalid.isValidRootForHeight(merkleRoot, blockHeight)).resolves.toBe(false)
+
+        const confirmed = new BlockHeadersService(baseUrl, {
+          apiKey,
+          httpClient: makeHttpClient(verifyAnswer('CONFIRMED')),
+          throwOnUnableToVerify: true
+        })
+        await expect(confirmed.isValidRootForHeight(merkleRoot, blockHeight)).resolves.toBe(true)
+      })
+
+      it('keeps the request failure error when throwOnUnableToVerify is set', async () => {
+        const tracker = new BlockHeadersService(baseUrl, {
+          apiKey,
+          httpClient: makeHttpClient({
+            ok: false,
+            status: 503,
+            data: verifyAnswer('UNABLE_TO_VERIFY').data
+          }),
+          throwOnUnableToVerify: true
+        })
+        await expect(tracker.isValidRootForHeight(merkleRoot, blockHeight)).rejects.toThrow(
+          `Failed to verify merkleroot for height ${blockHeight}.`
+        )
+      })
+
+      it('does not invoke an accessor-backed confirmationState', async () => {
+        let reads = 0
+        const data: Record<string, unknown> = { confirmations: [] }
+        Object.defineProperty(data, 'confirmationState', {
+          enumerable: true,
+          get: () => {
+            reads++
+            return 'UNABLE_TO_VERIFY'
+          }
+        })
+        const tracker = new BlockHeadersService(baseUrl, {
+          apiKey,
+          httpClient: makeHttpClient({ ok: true, status: 200, data }),
+          throwOnUnableToVerify: true
+        })
+        await expect(tracker.isValidRootForHeight(merkleRoot, blockHeight)).resolves.toBe(false)
+        expect(reads).toBe(0)
+      })
+
+      it.each(['true', 1, null])('refuses a throwOnUnableToVerify of %p', value => {
+        const construct = (): BlockHeadersService =>
+          new BlockHeadersService(baseUrl, {
+            httpClient: makeHttpClient(verifyAnswer('CONFIRMED')),
+            throwOnUnableToVerify: value as any
+          })
+        expect(construct).toThrow(TypeError)
+        expect(construct).toThrow('Block Headers Service throwOnUnableToVerify must be a boolean.')
+      })
+    })
   })
 
   describe('currentHeight', () => {

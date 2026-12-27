@@ -11,6 +11,14 @@ export interface BlockHeadersServiceConfig {
 
   /** The API key used to authenticate requests to the BlockHeadersService API. */
   apiKey?: string
+
+  /**
+   * When true, isValidRootForHeight rejects instead of resolving false when the service
+   * answers UNABLE_TO_VERIFY. The service sends that for a height just above its synced tip
+   * (by default up to 6 blocks); further above, it answers INVALID. A caller can then retry
+   * later instead of treating a genuine proof for a recent block as invalid. Defaults to false.
+   */
+  throwOnUnableToVerify?: boolean
 }
 
 interface MerkleRootVerificationRequest {
@@ -84,14 +92,27 @@ function normalizeHttpClient(value: unknown): HttpClient {
   return client as HttpClient
 }
 
-function normalizeConfig(config: unknown): { apiKey: string; httpClient: HttpClient } {
+function normalizeThrowOnUnableToVerify(value: unknown): boolean {
+  if (value === undefined) return false
+  if (typeof value !== 'boolean') {
+    throw new TypeError('Block Headers Service throwOnUnableToVerify must be a boolean.')
+  }
+  return value
+}
+
+function normalizeConfig(config: unknown): {
+  apiKey: string
+  httpClient: HttpClient
+  throwOnUnableToVerify: boolean
+} {
   const properties = ownDataProperties(config, 'Block Headers Service config', 8)
   return {
     apiKey:
       properties.apiKey?.value === undefined
         ? ''
         : boundedText(properties.apiKey.value, 'Block Headers Service API key', 16 * 1024),
-    httpClient: normalizeHttpClient(properties.httpClient?.value)
+    httpClient: normalizeHttpClient(properties.httpClient?.value),
+    throwOnUnableToVerify: normalizeThrowOnUnableToVerify(properties.throwOnUnableToVerify?.value)
   }
 }
 
@@ -171,6 +192,15 @@ function isConfirmedResponse(value: unknown, root: string, height: number): bool
   return false
 }
 
+function isUnableToVerifyResponse(value: unknown): boolean {
+  try {
+    const properties = ownDataProperties(value, 'Block Headers Service response', 16)
+    return properties.confirmationState?.value === 'UNABLE_TO_VERIFY'
+  } catch {
+    return false
+  }
+}
+
 function currentHeightResponse(value: unknown): number | undefined {
   try {
     const properties = ownDataProperties(value, 'Block Headers Service response', 16)
@@ -199,6 +229,7 @@ export class BlockHeadersService implements ChainTracker {
   protected readonly baseUrl: string
   protected readonly httpClient: HttpClient
   protected readonly apiKey: string
+  protected readonly throwOnUnableToVerify: boolean
 
   /**
    * Constructs an instance of the BlockHeadersService ChainTracker.
@@ -211,7 +242,8 @@ export class BlockHeadersService implements ChainTracker {
     const normalized = normalizeConfig(config)
     this.httpClient = normalized.httpClient
     this.apiKey = normalized.apiKey
-    lockConfiguration(this, ['baseUrl', 'httpClient', 'apiKey'])
+    this.throwOnUnableToVerify = normalized.throwOnUnableToVerify
+    lockConfiguration(this, ['baseUrl', 'httpClient', 'apiKey', 'throwOnUnableToVerify'])
   }
 
   /**
@@ -220,6 +252,7 @@ export class BlockHeadersService implements ChainTracker {
    * @param {string} root - The merkle root to verify.
    * @param {number} height - The block height to check against.
    * @returns {Promise<boolean>} - A promise that resolves to true if the merkle root is valid for the specified block height, false otherwise.
+   * @throws {Error} When the request fails, and, with `throwOnUnableToVerify`, when the service answers UNABLE_TO_VERIFY.
    */
   async isValidRootForHeight(root: string, height: number): Promise<boolean> {
     const query = normalizeQuery(root, height)
@@ -245,13 +278,20 @@ export class BlockHeadersService implements ChainTracker {
       )
 
       if (response.ok) {
-        return isConfirmedResponse(response.data, query.root, query.height)
+        const data = response.data
+        if (!this.throwOnUnableToVerify || !isUnableToVerifyResponse(data)) {
+          return isConfirmedResponse(data, query.root, query.height)
+        }
       } else {
         throw new Error('provider request failed')
       }
     } catch {
       throw new Error(`Failed to verify merkleroot for height ${query.height}.`)
     }
+    // Outside the try, so that it is not reported as a failed request.
+    throw new Error(
+      `Block Headers Service cannot verify merkleroot for height ${query.height} yet.`
+    )
   }
 
   /**
